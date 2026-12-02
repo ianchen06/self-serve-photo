@@ -236,14 +236,16 @@ export function refineMatte(image: HTMLCanvasElement, mask: PersonMask, head: He
   const alpha = new Float32Array(n);
   const used = new Float32Array(n); // how much color matting changed each pixel
   for (let i = 0; i < n; i++) {
-    // The model's soft mask is blurrier than the real edge: tighten it a little.
-    const shape = smoothstep(0.25, 0.75, prior[i]) * (1 - body[i]) + crisp[i] * body[i];
+    // The model's soft mask fades out more gradually than the real edge (and
+    // a wide fade blends in whatever is beside the head, like its shadow on
+    // the wall): tighten it, but not so far that soft parts like ears clip.
+    const shape = smoothstep(0.3, 0.7, prior[i]) * (1 - body[i]) + crisp[i] * body[i];
     if (body[i] >= 0.999 || fgSure[i] || bgSure[i] || B[i * 3] < 0) {
       alpha[i] = body[i] >= 0.999 ? crisp[i] : fgSure[i] ? 1 : bgSure[i] ? 0 : shape;
       continue;
     }
     // Best two-color fit: I ~ a*F + (1-a)*B.
-    let bestErr = Infinity, bestA = 0, bestConf = 0;
+    let bestErr = Infinity, bestA = 0, bestConf = 0, bestIsSkin = false;
     for (const F of [Fs, Fo]) {
       if (F[i * 3] < 0) continue;
       const dr = F[i * 3] - B[i * 3], dg = F[i * 3 + 1] - B[i * 3 + 1], db = F[i * 3 + 2] - B[i * 3 + 2];
@@ -253,16 +255,20 @@ export function refineMatte(image: HTMLCanvasElement, mask: PersonMask, head: He
       const a = Math.min(1, Math.max(0, (ir * dr + ig * dg + ib * db) / d2));
       const er = ir - a * dr, eg = ig - a * dg, eb = ib - a * db;
       const err = er * er + eg * eg + eb * eb;
-      if (err < bestErr) { bestErr = err; bestA = a; bestConf = smoothstep(25, 70, Math.sqrt(d2)); }
+      if (err < bestErr) { bestErr = err; bestA = a; bestConf = smoothstep(25, 70, Math.sqrt(d2)); bestIsSkin = F === Fs; }
     }
-    // Ignore faint opacity (wall texture / noise), which would show as a gray haze.
-    const colorA = Math.min(1, Math.max(0, (bestA - 0.12) / 0.73));
+    // Color matting is for hair. Skin edges (cheeks, ears, neck) are solid:
+    // leave them to the outline, or light skin next to a bright wall fades.
+    if (bestIsSkin) bestConf = 0;
+    // Only clearly hair-colored pixels count as strands; faint matches are
+    // wall texture or noise and would show as a gray haze.
+    const colorA = smoothstep(0.2, 0.85, bestA);
     // Only trust color where the fit is good, and stay near the model's outline.
     const fit = bestErr < Infinity ? 1 - smoothstep(400, 2500, bestErr) : 0;
     const conf = bestConf * fit * smoothstep(0.02, 0.2, priorNear[i]) * plainness(bgInfo.texture[i]) * detail;
     used[i] = conf * (1 - body[i]);
     let a = shape + (colorA - shape) * conf;
-    a = Math.min(shape + 0.6, Math.max(shape - 0.3, a));
+    a = Math.min(shape + 0.4, Math.max(shape - 0.2, a));
     alpha[i] = a * (1 - body[i]) + crisp[i] * body[i];
   }
   // Light smoothing of the color-matted pixels to remove pixel noise.

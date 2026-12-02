@@ -156,8 +156,20 @@ export async function segmentPortrait(
   const x1 = Math.min(W, Math.ceil(focus.x + focus.w));
   const y1 = Math.min(H, Math.ceil(focus.y + focus.h));
   const cw = x1 - x0, ch = y1 - y0;
-  // Skip the second pass if the focus area is most of the picture anyway.
-  if (cw < 64 || ch < 64 || cw * ch > W * H * 0.8) return full;
+  // Close-up (the head-and-shoulders area is most of the picture): a second
+  // model pass would add nothing, but the edges still need snapping to the photo.
+  if (cw < 64 || ch < 64 || cw * ch > W * H * 0.8) {
+    if (!full) return null;
+    const refined = refineMask(image, full);
+    const data = new Float32Array(W * H);
+    const kx = refined.width / W, ky = refined.height / H;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        data[y * W + x] = sampleBilinear(refined.data, refined.width, refined.height, (x + 0.5) * kx, (y + 0.5) * ky);
+      }
+    }
+    return { data, width: W, height: H };
+  }
 
   const crop = document.createElement('canvas');
   crop.width = cw;
