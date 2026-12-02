@@ -24,6 +24,7 @@ import { EYE_BAND_PX, autoFit, measure, measureHead, type HeadGeometry, type Tra
 import { maskToCanvas, renderPhoto, toCanvas, type Adjustments, type PhotoSource } from './render';
 import { detectShoulderTilt, levelShoulders, smoothBlemishes, type ShoulderTilt } from './retouch';
 import { studioLight } from './lighting';
+import { decontaminate, refineMatte } from './matte';
 import { canShareFiles, canvasToJpeg, downloadImage, renderSheet, shareImage, type SheetLayout } from './sheet';
 import { HEAD_MAX_IN, HEAD_MIN_IN, PHOTO_PX, inToPx } from './spec';
 import { detectImage, detectVideoFrame, preloadModels, segmentPortrait, type PersonMask } from './vision';
@@ -303,7 +304,7 @@ interface Session {
   touch: { lighting: boolean; lightStrength: number; shoulders: boolean; blemishes: boolean };
   shoulderTilt: ShoulderTilt | null;
   /** Last result of each touch-up stage, keyed by the settings that produced it. */
-  cache: Partial<Record<'clean' | 'lit' | 'level', { key: string; value: Leveled }>>;
+  cache: Partial<Record<'clean' | 'lit' | 'level' | 'cut', { key: string; value: Leveled }>>;
   head: HeadGeometry;
   auto: Transform;
   t: Transform;
@@ -343,7 +344,9 @@ async function processImage(raw: HTMLCanvasElement): Promise<void> {
     const side = headH * 2.6;
     const cx = (face.faceLeft.x + face.faceRight.x) / 2;
     const cy = face.chin.y - headH / 2 + headH * 0.2;
-    const mask = await segmentPortrait(image, { x: cx - side / 2, y: cy - side / 2, w: side, h: side }, face.eyeMid);
+    const rough = await segmentPortrait(image, { x: cx - side / 2, y: cy - side / 2, w: side, h: side }, face.eyeMid);
+    // Clean edges for the white background, then measure the head on the final matte.
+    const mask = rough ? refineMatte(image, rough, measureHead(face, rough, image.width, image.height)) : null;
     const head = measureHead(face, mask, image.width, image.height);
     const auto = autoFit(head);
     const stats = statsImage(image);
@@ -364,6 +367,7 @@ async function processImage(raw: HTMLCanvasElement): Promise<void> {
       stats,
       photo: null,
     };
+    applyTouchups(session);
     openEditor();
   } catch (err) {
     console.error(err);
@@ -393,7 +397,7 @@ let renderQueued = 0;
 const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 1.6;
 
-function stage(s: Session, name: 'clean' | 'lit' | 'level', key: string, compute: () => Leveled): Leveled {
+function stage(s: Session, name: 'clean' | 'lit' | 'level' | 'cut', key: string, compute: () => Leveled): Leveled {
   const hit = s.cache[name];
   if (hit && hit.key === key) return hit.value;
   const value = compute();
@@ -424,7 +428,12 @@ function applyTouchups(s: Session): void {
     });
   }
   s.mask = cur.mask;
-  s.src = { image: cur.image, mask: cur.maskCanvas };
+  // Edge colors cleaned for the white background, from the final picture and matte.
+  const final = cur;
+  const cutout = final.mask
+    ? stage(s, 'cut', key, () => ({ ...final, image: decontaminate(final.image, final.mask!, s.head) })).image
+    : null;
+  s.src = { image: cur.image, mask: cur.maskCanvas, cutout };
   // Photo checks look at the picture as it will be printed.
   s.stats = statsImage(cur.image);
   s.light = analyzeLighting(s.stats, s.head.face);

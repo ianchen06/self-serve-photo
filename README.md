@@ -23,7 +23,17 @@ Everything runs in the browser. The photo never leaves the device.
 3. **White background**: optional background replacement. The segmentation
    model runs twice, once on the whole picture and once on a close crop of
    your head, and a guided filter then snaps the mask to the real
-   hair and ear edges.
+   edges. Edge matting then:
+   - removes stray specks, fills small holes in the body, and smooths the
+     clothing outline;
+   - works out true partial transparency for hair edges by comparing each edge
+     pixel with the local hair or skin color and the local wall color, so fine
+     strands survive;
+   - removes the old wall color from semi-transparent edge pixels, so there's
+     no gray halo against the white.
+
+   On busy backgrounds, or when the face is small in the frame, the color
+   steps hold back automatically.
 4. **Photo check**: head size, eye position, tilt, facing the camera, eyes
    open, expression, lighting, background, framing and resolution, each with a
    pass, warning or fail. Drag, pinch, zoom, rotate and brightness controls
@@ -93,6 +103,7 @@ The build is a static site (`dist/`), so it can go on any static host.
 | `src/spec.ts` | Passport and print dimensions |
 | `src/vision.ts` | MediaPipe loading, face landmarks, two-pass segmentation |
 | `src/refine.ts` | Guided filter for mask edges |
+| `src/matte.ts` | Edge matting: shape cleanup, hair transparency, color decontamination |
 | `src/retouch.ts` | Shoulder leveling and blemish smoothing |
 | `src/lighting.ts` | Studio lighting (fill light, white balance, exposure) |
 | `src/face.ts` | Landmarks → eyes, chin, roll/yaw/pitch, blink, mouth |

@@ -8,6 +8,8 @@ export interface PhotoSource {
   image: HTMLCanvasElement;
   /** Person mask as an alpha-only canvas (same aspect as `image`), if available. */
   mask: HTMLCanvasElement | null;
+  /** `image` with the old wall color removed from soft edges; used on a white background. */
+  cutout?: HTMLCanvasElement | null;
 }
 
 export interface Adjustments {
@@ -50,18 +52,13 @@ export function toCanvas(src: CanvasImageSource, w: number, h: number, maxSide =
   return out;
 }
 
-/**
- * Converts the person confidence mask into an alpha mask. A gentle contrast
- * curve tightens the edge so less of the old background bleeds through.
- */
+/** Converts a person matte (0..1 opacity) into an alpha-only canvas. */
 export function maskToCanvas(mask: PersonMask): HTMLCanvasElement {
   const c = createCanvas(mask.width, mask.height);
   const ctx = ctx2d(c);
   const img = ctx.createImageData(mask.width, mask.height);
-  const lo = 0.3, hi = 0.8;
   for (let i = 0; i < mask.data.length; i++) {
-    const t = Math.min(1, Math.max(0, (mask.data[i] - lo) / (hi - lo)));
-    img.data[i * 4 + 3] = Math.round(t * t * (3 - 2 * t) * 255);
+    img.data[i * 4 + 3] = Math.round(Math.min(1, Math.max(0, mask.data[i])) * 255);
   }
   ctx.putImageData(img, 0, 0);
   return c;
@@ -90,9 +87,10 @@ export function renderPhoto(
   lctx.imageSmoothingEnabled = true;
   lctx.imageSmoothingQuality = 'high';
   lctx.setTransform(canvasMatrix(t, k));
-  lctx.drawImage(src.image, 0, 0);
+  const cut = adj.whiteBackground && src.mask;
+  lctx.drawImage(cut ? (src.cutout ?? src.image) : src.image, 0, 0);
 
-  if (adj.whiteBackground && src.mask) {
+  if (cut && src.mask) {
     lctx.globalCompositeOperation = 'destination-in';
     lctx.drawImage(src.mask, 0, 0, src.image.width, src.image.height);
     lctx.globalCompositeOperation = 'source-over';
