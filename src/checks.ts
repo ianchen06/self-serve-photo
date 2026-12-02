@@ -204,9 +204,9 @@ export function runChecks({ head, m, adj, faces, light, background, hasMask, ups
   const mean = 255 * Math.pow(light.mean / 255, gamma);
   let lightStatus: Status = 'pass';
   let lightDetail = 'Face is evenly lit';
-  if (mean < 70) { lightStatus = 'warn'; lightDetail = 'Face looks dark. Raise Brightness or retake facing a window.'; }
+  if (mean < 70) { lightStatus = 'warn'; lightDetail = 'Face looks dark. Turn on Studio lighting, raise Brightness, or retake facing a window.'; }
   else if (mean > 225) { lightStatus = 'warn'; lightDetail = 'Face looks washed out. Lower Brightness or avoid direct light.'; }
-  else if (light.sideRatio > 1.4) { lightStatus = 'warn'; lightDetail = 'One side of your face is in shadow. Face the light source and retake.'; }
+  else if (light.sideRatio > 1.4) { lightStatus = 'warn'; lightDetail = 'One side of your face is in shadow. Turn on Studio lighting, or face the light and retake.'; }
   checks.push({ id: 'light', label: 'Lighting', status: lightStatus, detail: lightDetail });
 
   if (adj.whiteBackground) {

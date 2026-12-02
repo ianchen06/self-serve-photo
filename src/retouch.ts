@@ -184,6 +184,63 @@ const LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 
 const NOSTRILS = [64, 294, 98, 327, 2];
 
 /**
+ * Facial skin as a 0..1 mask on a w x h grid, where grid = (image - (ox, oy)) * k:
+ * the face outline (extended up to the hairline, since the mesh stops
+ * mid-forehead) minus eyes, brows, lips and nostrils. Hair or beard inside
+ * the outline is not removed here; callers drop very dark pixels themselves.
+ */
+export function drawSkinMask(face: FaceInfo, w: number, h: number, k: number, ox: number, oy: number): Float32Array {
+  const pts = face.points;
+  const fw = Math.hypot(face.faceRight.x - face.faceLeft.x, face.faceRight.y - face.faceLeft.y);
+  const mc = createCanvas(w, h);
+  const mctx = ctx2d(mc);
+  mctx.fillStyle = '#000';
+  mctx.fillRect(0, 0, w, h);
+  mctx.setTransform(k, 0, 0, k, -ox * k, -oy * k);
+  mctx.lineJoin = 'round';
+  const path = (idx: readonly number[]) => {
+    mctx.beginPath();
+    idx.forEach((i, n) => (n ? mctx.lineTo(pts[i].x, pts[i].y) : mctx.moveTo(pts[i].x, pts[i].y)));
+    mctx.closePath();
+  };
+  const up = { x: Math.sin(face.roll), y: -Math.cos(face.roll) };
+  const vEye = (p: Pt) => -(p.x - face.eyeMid.x) * up.x - (p.y - face.eyeMid.y) * up.y;
+  const lift = 0.2 * fw;
+  const outline = FACE_OVAL.map((i) => {
+    const p = pts[i];
+    const t = smoothstep(0, -0.35 * fw, vEye(p)); // 0 at eye level, 1 near the top
+    return { x: p.x + up.x * lift * t, y: p.y + up.y * lift * t };
+  });
+  mctx.beginPath();
+  outline.forEach((p, i) => (i ? mctx.lineTo(p.x, p.y) : mctx.moveTo(p.x, p.y)));
+  mctx.closePath();
+  mctx.fillStyle = '#fff';
+  mctx.strokeStyle = '#fff';
+  mctx.lineWidth = 0.04 * fw; // grow a little so the jawline and cheek edges are included
+  mctx.fill();
+  mctx.stroke();
+
+  mctx.strokeStyle = '#000';
+  mctx.fillStyle = '#000';
+  const parts: Array<[readonly number[], number]> = [[EYE_A, 0.06], [EYE_B, 0.06], [BROW_A, 0.05], [BROW_B, 0.05], [LIPS, 0.03]];
+  for (const [idx, grow] of parts) {
+    mctx.lineWidth = grow * fw;
+    path(idx);
+    mctx.fill();
+    mctx.stroke();
+  }
+  for (const i of NOSTRILS) {
+    mctx.beginPath();
+    mctx.arc(pts[i].x, pts[i].y, 0.06 * fw, 0, Math.PI * 2);
+    mctx.fill();
+  }
+  const px = mctx.getImageData(0, 0, w, h).data;
+  const out = new Float32Array(w * h);
+  for (let i = 0; i < out.length; i++) out[i] = px[i * 4] / 255;
+  return out;
+}
+
+/**
  * Finds small red or dark spots on the skin (acne, spots) and fills them in
  * from the surrounding skin, keeping the fine skin texture. Eyes, brows,
  * lips, nostrils, hair and very dark marks (moles) are left alone, and
@@ -191,7 +248,6 @@ const NOSTRILS = [64, 294, 98, 327, 2];
  */
 export function smoothBlemishes(image: HTMLCanvasElement, face: FaceInfo): HTMLCanvasElement {
   const W = image.width, H = image.height;
-  const pts = face.points;
   const fw = Math.hypot(face.faceRight.x - face.faceLeft.x, face.faceRight.y - face.faceLeft.y);
   const pad = 0.3 * fw; // room for the forehead extension
   const rx = Math.max(0, Math.floor(face.box.x - pad));
@@ -204,62 +260,16 @@ export function smoothBlemishes(image: HTMLCanvasElement, face: FaceInfo): HTMLC
   octx.drawImage(image, 0, 0);
   if (rw < 16 || rh < 16) return out;
 
-  // --- skin mask from the face outline minus eyes, brows, lips, nostrils
-  const mc = createCanvas(rw, rh);
-  const mctx = ctx2d(mc);
-  mctx.fillStyle = '#000';
-  mctx.fillRect(0, 0, rw, rh);
-  mctx.translate(-rx, -ry);
-  mctx.lineJoin = 'round';
-  const path = (idx: number[]) => {
-    mctx.beginPath();
-    idx.forEach((i, n) => (n ? mctx.lineTo(pts[i].x, pts[i].y) : mctx.moveTo(pts[i].x, pts[i].y)));
-    mctx.closePath();
-  };
-  // Face outline, extended up to the hairline (the mesh stops mid-forehead)
-  // and grown a little so the jawline and cheek edges are included. Hair
-  // that ends up inside is protected by the darkness rule below.
-  const up = { x: Math.sin(face.roll), y: -Math.cos(face.roll) };
-  const vEye = (p: Pt) => -(p.x - face.eyeMid.x) * up.x - (p.y - face.eyeMid.y) * up.y;
-  const lift = 0.2 * fw;
-  const outline = FACE_OVAL.map((i) => {
-    const p = pts[i];
-    const k = smoothstep(0, -0.35 * fw, vEye(p)); // 0 at eye level, 1 near the top
-    return { x: p.x + up.x * lift * k, y: p.y + up.y * lift * k };
-  });
-  mctx.beginPath();
-  outline.forEach((p, i) => (i ? mctx.lineTo(p.x, p.y) : mctx.moveTo(p.x, p.y)));
-  mctx.closePath();
-  mctx.fillStyle = '#fff';
-  mctx.strokeStyle = '#fff';
-  mctx.lineWidth = 0.04 * fw;
-  mctx.fill();
-  mctx.stroke();
-
-  mctx.strokeStyle = '#000';
-  mctx.fillStyle = '#000';
-  for (const [idx, grow] of [[EYE_A, 0.06], [EYE_B, 0.06], [BROW_A, 0.05], [BROW_B, 0.05], [LIPS, 0.03]] as const) {
-    mctx.lineWidth = grow * fw;
-    path(idx as unknown as number[]);
-    mctx.fill();
-    mctx.stroke();
-  }
-  for (const i of NOSTRILS) {
-    mctx.beginPath();
-    mctx.arc(pts[i].x, pts[i].y, 0.06 * fw, 0, Math.PI * 2);
-    mctx.fill();
-  }
-  const mpx = mctx.getImageData(0, 0, rw, rh).data;
+  const S = drawSkinMask(face, rw, rh, 1, rx, ry);
 
   const n = rw * rh;
   const region = octx.getImageData(rx, ry, rw, rh);
   const px = region.data;
   const R = new Float32Array(n), G = new Float32Array(n), B = new Float32Array(n);
-  const L = new Float32Array(n), S = new Float32Array(n);
+  const L = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     R[i] = px[i * 4]; G[i] = px[i * 4 + 1]; B[i] = px[i * 4 + 2];
     L[i] = 0.299 * R[i] + 0.587 * G[i] + 0.114 * B[i];
-    S[i] = mpx[i * 4] / 255;
   }
 
   // Typical skin brightness; much darker pixels are hair or moles: keep them.

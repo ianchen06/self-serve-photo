@@ -23,6 +23,7 @@ import { extractFace, faceCount } from './face';
 import { EYE_BAND_PX, autoFit, measure, measureHead, type HeadGeometry, type Transform } from './fit';
 import { maskToCanvas, renderPhoto, toCanvas, type Adjustments, type PhotoSource } from './render';
 import { detectShoulderTilt, levelShoulders, smoothBlemishes, type ShoulderTilt } from './retouch';
+import { studioLight } from './lighting';
 import { canShareFiles, canvasToJpeg, downloadImage, renderSheet, shareImage, type SheetLayout } from './sheet';
 import { HEAD_MAX_IN, HEAD_MIN_IN, PHOTO_PX, inToPx } from './spec';
 import { detectImage, detectVideoFrame, preloadModels, segmentPortrait, type PersonMask } from './vision';
@@ -299,9 +300,10 @@ interface Session {
   /** What gets rendered: `base` with any touch-ups applied. */
   src: PhotoSource;
   mask: PersonMask | null;
-  touch: { shoulders: boolean; blemishes: boolean };
+  touch: { lighting: boolean; lightStrength: number; shoulders: boolean; blemishes: boolean };
   shoulderTilt: ShoulderTilt | null;
-  cache: { clean?: HTMLCanvasElement; leveled: Partial<Record<'base' | 'clean', Leveled>> };
+  /** Last result of each touch-up stage, keyed by the settings that produced it. */
+  cache: Partial<Record<'clean' | 'lit' | 'level', { key: string; value: Leveled }>>;
   head: HeadGeometry;
   auto: Transform;
   t: Transform;
@@ -350,9 +352,9 @@ async function processImage(raw: HTMLCanvasElement): Promise<void> {
       base: { image, mask, maskCanvas },
       src: { image, mask: maskCanvas },
       mask,
-      touch: { shoulders: false, blemishes: false },
+      touch: { lighting: false, lightStrength: 0.7, shoulders: false, blemishes: false },
       shoulderTilt: mask ? detectShoulderTilt(mask, head, image.width, image.height) : null,
-      cache: { leveled: {} },
+      cache: {},
       head,
       auto,
       t: { ...auto },
@@ -382,29 +384,50 @@ const checksEl = $('checks');
 const levelShouldersInput = $<HTMLInputElement>('level-shoulders');
 const blemishesInput = $<HTMLInputElement>('blemishes');
 const shouldersLabel = $('shoulders-label');
+const studioLightInput = $<HTMLInputElement>('studio-light');
+const lightStrengthInput = $<HTMLInputElement>('light-strength');
+const lightStrengthRow = $('light-strength-row');
 const legendEl = $('legend');
 let renderQueued = 0;
 
 const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 1.6;
 
-/** Rebuilds the picture being rendered from the original plus the enabled touch-ups. */
+function stage(s: Session, name: 'clean' | 'lit' | 'level', key: string, compute: () => Leveled): Leveled {
+  const hit = s.cache[name];
+  if (hit && hit.key === key) return hit.value;
+  const value = compute();
+  s.cache[name] = { key, value };
+  return value;
+}
+
+/** Rebuilds the picture being rendered: the original plus the enabled touch-ups, in order. */
 function applyTouchups(s: Session): void {
-  let current: Leveled = s.base;
+  let cur: Leveled = s.base;
+  let key = 'base';
   if (s.touch.blemishes) {
-    s.cache.clean ??= smoothBlemishes(s.base.image, s.head.face);
-    current = { ...s.base, image: s.cache.clean };
+    key += '+clean';
+    cur = stage(s, 'clean', key, () => ({ ...s.base, image: smoothBlemishes(s.base.image, s.head.face) }));
+  }
+  if (s.touch.lighting) {
+    const prev = cur;
+    key += `+light${s.touch.lightStrength}`;
+    cur = stage(s, 'lit', key, () => ({ ...prev, image: studioLight(prev.image, prev.mask, s.head.face, s.touch.lightStrength) }));
   }
   if (s.touch.shoulders && s.shoulderTilt) {
-    const key = s.touch.blemishes ? 'clean' : 'base';
-    if (!s.cache.leveled[key]) {
-      const lv = levelShoulders(current.image, current.mask, s.head, s.shoulderTilt);
-      s.cache.leveled[key] = { ...lv, maskCanvas: lv.mask ? maskToCanvas(lv.mask) : null };
-    }
-    current = s.cache.leveled[key]!;
+    const prev = cur;
+    const tilt = s.shoulderTilt;
+    key += '+level';
+    cur = stage(s, 'level', key, () => {
+      const lv = levelShoulders(prev.image, prev.mask, s.head, tilt);
+      return { ...lv, maskCanvas: lv.mask ? maskToCanvas(lv.mask) : null };
+    });
   }
-  s.mask = current.mask;
-  s.src = { image: current.image, mask: current.maskCanvas };
+  s.mask = cur.mask;
+  s.src = { image: cur.image, mask: cur.maskCanvas };
+  // Photo checks look at the picture as it will be printed.
+  s.stats = statsImage(cur.image);
+  s.light = analyzeLighting(s.stats, s.head.face);
 }
 
 function syncTouchups(): void {
@@ -419,6 +442,9 @@ function syncTouchups(): void {
   note.textContent = !shoulderTilt ? ' (shoulders not found)' : usable ? ` (tilted ${tiltDeg.toFixed(1)}°)` : ' (already level)';
   shouldersLabel.replaceChildren('Level shoulders', note);
   blemishesInput.checked = touch.blemishes;
+  studioLightInput.checked = touch.lighting;
+  lightStrengthInput.value = String(touch.lightStrength);
+  lightStrengthRow.hidden = !touch.lighting;
 }
 
 function syncControls(): void {
@@ -573,18 +599,33 @@ whiteBgInput.addEventListener('change', () => {
   scheduleRender();
 });
 showGuidesInput.addEventListener('change', scheduleRender);
-for (const [input, key] of [[levelShouldersInput, 'shoulders'], [blemishesInput, 'blemishes']] as const) {
+let touchupTimer = 0;
+function scheduleTouchups(delay: number): void {
+  clearTimeout(touchupTimer);
+  // A short delay lets the switch animate (or the slider settle) before the image processing.
+  touchupTimer = window.setTimeout(() => {
+    if (!session) return;
+    applyTouchups(session);
+    scheduleRender();
+  }, delay);
+}
+for (const [input, key] of [
+  [studioLightInput, 'lighting'],
+  [levelShouldersInput, 'shoulders'],
+  [blemishesInput, 'blemishes'],
+] as const) {
   input.addEventListener('change', () => {
     if (!session) return;
     session.touch[key] = input.checked;
-    // Let the switch animate before the (brief) image processing.
-    setTimeout(() => {
-      if (!session) return;
-      applyTouchups(session);
-      scheduleRender();
-    }, 30);
+    if (key === 'lighting') lightStrengthRow.hidden = !input.checked;
+    scheduleTouchups(30);
   });
 }
+lightStrengthInput.addEventListener('input', () => {
+  if (!session) return;
+  session.touch.lightStrength = Number(lightStrengthInput.value);
+  scheduleTouchups(150);
+});
 $('autofit').addEventListener('click', () => {
   if (!session) return;
   session.t = { ...session.auto };

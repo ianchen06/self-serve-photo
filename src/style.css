@@ -276,6 +276,8 @@ button {
 
 .toggles { display: flex; flex-wrap: wrap; gap: 10px 20px; }
 .toggles.column { flex-direction: column; align-items: flex-start; }
+.range.sub { align-self: stretch; grid-template-columns: 92px 1fr; padding-left: 54px; font-weight: 400; color: var(--muted); }
+.range[hidden] { display: none; }
 .controls h3 { margin-bottom: 0; }
 .fine.tight { margin-top: 0; }
 .switch .muted { color: var(--muted); font-weight: 400; }

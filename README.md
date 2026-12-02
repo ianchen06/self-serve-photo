@@ -29,6 +29,13 @@ Everything runs in the browser. The photo never leaves the device.
    pass, warning or fail. Drag, pinch, zoom, rotate and brightness controls
    with on-photo guide bands let you fix anything by hand.
 5. **Touch-ups (optional, off by default)**:
+   - *Studio lighting* gives the look of soft, even, frontal light. It
+     measures the light from facial skin only, so a dark shirt or hair isn't
+     mistaken for shadow. It then removes most of the side-to-side or
+     top-down falloff, lifts local shadows (under the eyes, beside the nose,
+     under the chin) and fixes an indoor color cast using the wall behind
+     you. It also brightens an underexposed face, at most 1.5×, so darker
+     skin tones aren't lightened. Adjustable strength.
    - *Level shoulders* compares the shoulder outline on both sides and gently
      shears everything below the chin until they're level. The head isn't
      touched.
@@ -87,6 +94,7 @@ The build is a static site (`dist/`), so it can go on any static host.
 | `src/vision.ts` | MediaPipe loading, face landmarks, two-pass segmentation |
 | `src/refine.ts` | Guided filter for mask edges |
 | `src/retouch.ts` | Shoulder leveling and blemish smoothing |
+| `src/lighting.ts` | Studio lighting (fill light, white balance, exposure) |
 | `src/face.ts` | Landmarks → eyes, chin, roll/yaw/pitch, blink, mouth |
 | `src/fit.ts` | Top-of-head detection, auto-fit transform, measurements |
 | `src/render.ts` | Renders the 2×2 photo (crop, rotate, background, brightness) |
