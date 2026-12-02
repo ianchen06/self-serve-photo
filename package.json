@@ -1,0 +1,28 @@
+{
+  "name": "self-serve-photo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Take a US passport photo with your phone's front camera and get a 4x6 print sheet you can order at CVS.",
+  "type": "module",
+  "scripts": {
+    "assets": "node scripts/setup-assets.mjs",
+    "predev": "npm run assets",
+    "dev": "vite --host",
+    "prebuild": "npm run assets",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ianchen06/self-serve-photo.git"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@mediapipe/tasks-vision": "1.2.3"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}
