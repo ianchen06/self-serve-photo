@@ -191,7 +191,7 @@ export interface Measurements {
   headIn: number;
   eyeFromBottomIn: number;
   crownFromTopIn: number;
-  /** Remaining tilt of the eye line, degrees. */
+  /** Remaining tilt of the face, degrees. */
   tiltDeg: number;
   /** Edges of the photo that fall outside the original picture. */
   uncovered: Array<'top' | 'bottom' | 'left' | 'right'>;
@@ -204,8 +204,6 @@ export function measure(head: HeadGeometry, t: Transform, imgW: number, imgH: nu
   const crownOut = apply(t, head.crown);
   const chinOut = apply(t, head.chin);
   const eyeOut = apply(t, head.face.eyeMid);
-  const eyeL = apply(t, head.face.eyeL);
-  const eyeR = apply(t, head.face.eyeR);
 
   const uncovered = new Set<Measurements['uncovered'][number]>();
   const tol = 1;
@@ -225,7 +223,7 @@ export function measure(head: HeadGeometry, t: Transform, imgW: number, imgH: nu
     headIn: Math.hypot(chinOut.x - crownOut.x, chinOut.y - crownOut.y) / inToPx(1),
     eyeFromBottomIn: (PHOTO_PX - eyeOut.y) / inToPx(1),
     crownFromTopIn: crownOut.y / inToPx(1),
-    tiltDeg: (Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x) * 180) / Math.PI,
+    tiltDeg: ((head.angle - t.angle) * 180) / Math.PI,
     uncovered: [...uncovered],
     crownOut,
     chinOut,

@@ -15,8 +15,9 @@ Everything runs in the browser. The photo never leaves the device.
    prop the phone up. You can also upload an existing photo.
 2. **Auto-fit**: [MediaPipe](https://ai.google.dev/edge/mediapipe) face
    landmarks find your eyes and chin, and person segmentation finds the top of
-   your hair. The photo is then straightened so your eyes are level and scaled
-   to State Department specs:
+   your hair. The photo is then straightened, using both the eye line and the
+   forehead-to-chin axis so the whole face reads as upright, and scaled to
+   State Department specs:
    - head (chin to top of hair) **1″–1⅜″**, targeting the middle of the range
    - eyes **1⅛″–1⅜″** from the bottom edge
 3. **White background**: optional background replacement. The segmentation
@@ -27,7 +28,18 @@ Everything runs in the browser. The photo never leaves the device.
    open, expression, lighting, background, framing and resolution, each with a
    pass, warning or fail. Drag, pinch, zoom, rotate and brightness controls
    with on-photo guide bands let you fix anything by hand.
-5. **4 × 6 print sheet**: 1800 × 1200 px JPEG at 300 DPI with either two
+5. **Touch-ups (optional, off by default)**:
+   - *Level shoulders* compares the shoulder outline on both sides and gently
+     shears everything below the chin until they're level. The head isn't
+     touched.
+   - *Smooth blemishes* finds small red or dark spots on the skin and fills
+     them in from the surrounding skin while keeping the fine texture. Eyes,
+     brows, lips, nostrils, hair, moles and line-shaped features such as
+     wrinkles are left alone.
+
+   State Department rules don't allow edits that change your appearance, so
+   keep these light.
+6. **4 × 6 print sheet**: 1800 × 1200 px JPEG at 300 DPI with either two
    photos plus cut marks and a 1-inch ruler for checking the print scale
    (recommended), or six photos edge to edge. There's also a **600 × 600 digital photo** for
    online passport renewal.
@@ -74,6 +86,7 @@ The build is a static site (`dist/`), so it can go on any static host.
 | `src/spec.ts` | Passport and print dimensions |
 | `src/vision.ts` | MediaPipe loading, face landmarks, two-pass segmentation |
 | `src/refine.ts` | Guided filter for mask edges |
+| `src/retouch.ts` | Shoulder leveling and blemish smoothing |
 | `src/face.ts` | Landmarks → eyes, chin, roll/yaw/pitch, blink, mouth |
 | `src/fit.ts` | Top-of-head detection, auto-fit transform, measurements |
 | `src/render.ts` | Renders the 2×2 photo (crop, rotate, background, brightness) |

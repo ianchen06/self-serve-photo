@@ -275,6 +275,10 @@ button {
 .range input { width: 100%; accent-color: var(--accent); height: 28px; }
 
 .toggles { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.toggles.column { flex-direction: column; align-items: flex-start; }
+.controls h3 { margin-bottom: 0; }
+.fine.tight { margin-top: 0; }
+.switch .muted { color: var(--muted); font-weight: 400; }
 .switch { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 500; }
 .switch input { position: absolute; left: 0; top: 0; opacity: 0; width: 1px; height: 1px; margin: 0; }
 .track {

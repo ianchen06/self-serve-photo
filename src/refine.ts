@@ -3,7 +3,7 @@
 // filter snaps them to real edges in the photo (hair, ears, shoulders).
 
 /** Mean over a (2r+1)^2 window, clipped at the borders. Separable running sums. */
-function boxMean(src: Float32Array, w: number, h: number, r: number): Float32Array {
+export function boxMean(src: Float32Array, w: number, h: number, r: number): Float32Array {
   const tmp = new Float32Array(w * h);
   const out = new Float32Array(w * h);
   for (let y = 0; y < h; y++) {

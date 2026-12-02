@@ -35,7 +35,7 @@ export interface FaceInfo {
   faceLeft: Pt;
   faceRight: Pt;
   noseTip: Pt;
-  /** Angle of the eye line in radians (0 = level). */
+  /** Rotation of the face in radians (0 = upright): eye line and face axis combined. */
   roll: number;
   /** Absolute head turn / nod in degrees (from the 3D pose). */
   yawDeg: number;
@@ -48,6 +48,49 @@ export interface FaceInfo {
 }
 
 const avg = (a: Pt, b: Pt): Pt => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+/** Landmarks down the middle of the face, forehead to chin (mouth left out: smiles are often lopsided). */
+const MIDLINE = [10, 151, 9, 8, 168, 6, 197, 195, 5, 4, 1, 2, 164, 18, 200, 199, 175, 152];
+
+/**
+ * How far the face is rotated, in radians. Eyes alone can mislead (one eye
+ * often sits a little higher), so this averages the eye line with the
+ * forehead-to-chin axis, the way people judge whether a head looks straight.
+ */
+function faceRoll(points: Pt[], eyeL: Pt, eyeR: Pt): number {
+  let ex = eyeR.x - eyeL.x;
+  let ey = eyeR.y - eyeL.y;
+  for (const [a, b] of [[LM.eyeAOuter, LM.eyeBOuter], [LM.eyeAInner, LM.eyeBInner]]) {
+    let pa = points[a], pb = points[b];
+    if (pa.x > pb.x) [pa, pb] = [pb, pa];
+    ex += pb.x - pa.x;
+    ey += pb.y - pa.y;
+  }
+  const eyeAngle = Math.atan2(ey, ex);
+
+  // Principal direction of the midline points, oriented forehead -> chin.
+  const mids = MIDLINE.map((i) => points[i]);
+  const mx = mids.reduce((s, p) => s + p.x, 0) / mids.length;
+  const my = mids.reduce((s, p) => s + p.y, 0) / mids.length;
+  let sxx = 0, sxy = 0, syy = 0;
+  for (const p of mids) {
+    sxx += (p.x - mx) ** 2;
+    sxy += (p.x - mx) * (p.y - my);
+    syy += (p.y - my) ** 2;
+  }
+  const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  let dx = Math.cos(theta), dy = Math.sin(theta);
+  const down = { x: points[LM.chin].x - points[LM.forehead].x, y: points[LM.chin].y - points[LM.forehead].y };
+  if (dx * down.x + dy * down.y < 0) { dx = -dx; dy = -dy; }
+  // A face rotated by phi has its "down" axis at (-sin phi, cos phi).
+  const midAngle = Math.atan2(-dx, dy);
+
+  // If the two disagree a lot (head strongly turned), trust the eyes.
+  let diff = midAngle - eyeAngle;
+  diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+  if (Math.abs(diff) > (10 * Math.PI) / 180) return eyeAngle;
+  return eyeAngle + diff / 2;
+}
 
 function blendScore(result: FaceLandmarkerResult, index: number, name: string): number {
   const cats = result.faceBlendshapes?.[index]?.categories ?? [];
@@ -124,7 +167,7 @@ export function extractFace(
     faceLeft: at(LM.faceLeft),
     faceRight: at(LM.faceRight),
     noseTip: at(LM.noseTip),
-    roll: Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x),
+    roll: points.length > LM.irisB ? faceRoll(points, eyeL, eyeR) : Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x),
     yawDeg: yaw,
     pitchDeg: pitch,
     blink: Math.max(blendScore(result, index, 'eyeBlinkLeft'), blendScore(result, index, 'eyeBlinkRight')),

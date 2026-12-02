@@ -22,6 +22,7 @@ import {
 import { extractFace, faceCount } from './face';
 import { EYE_BAND_PX, autoFit, measure, measureHead, type HeadGeometry, type Transform } from './fit';
 import { maskToCanvas, renderPhoto, toCanvas, type Adjustments, type PhotoSource } from './render';
+import { detectShoulderTilt, levelShoulders, smoothBlemishes, type ShoulderTilt } from './retouch';
 import { canShareFiles, canvasToJpeg, downloadImage, renderSheet, shareImage, type SheetLayout } from './sheet';
 import { HEAD_MAX_IN, HEAD_MIN_IN, PHOTO_PX, inToPx } from './spec';
 import { detectImage, detectVideoFrame, preloadModels, segmentPortrait, type PersonMask } from './vision';
@@ -286,9 +287,21 @@ function setBusy(text: string, error = false): void {
 $('busy-retake').addEventListener('click', () => void openCamera());
 $('busy-upload').addEventListener('click', () => fileInput.click());
 
+interface Leveled {
+  image: HTMLCanvasElement;
+  mask: PersonMask | null;
+  maskCanvas: HTMLCanvasElement | null;
+}
+
 interface Session {
+  /** The picture as taken, and its person mask. */
+  base: Leveled;
+  /** What gets rendered: `base` with any touch-ups applied. */
   src: PhotoSource;
   mask: PersonMask | null;
+  touch: { shoulders: boolean; blemishes: boolean };
+  shoulderTilt: ShoulderTilt | null;
+  cache: { clean?: HTMLCanvasElement; leveled: Partial<Record<'base' | 'clean', Leveled>> };
   head: HeadGeometry;
   auto: Transform;
   t: Transform;
@@ -332,9 +345,14 @@ async function processImage(raw: HTMLCanvasElement): Promise<void> {
     const head = measureHead(face, mask, image.width, image.height);
     const auto = autoFit(head);
     const stats = statsImage(image);
+    const maskCanvas = mask ? maskToCanvas(mask) : null;
     session = {
-      src: { image, mask: mask ? maskToCanvas(mask) : null },
+      base: { image, mask, maskCanvas },
+      src: { image, mask: maskCanvas },
       mask,
+      touch: { shoulders: false, blemishes: false },
+      shoulderTilt: mask ? detectShoulderTilt(mask, head, image.width, image.height) : null,
+      cache: { leveled: {} },
       head,
       auto,
       t: { ...auto },
@@ -361,14 +379,51 @@ const brightnessInput = $<HTMLInputElement>('brightness');
 const whiteBgInput = $<HTMLInputElement>('whitebg');
 const showGuidesInput = $<HTMLInputElement>('showguides');
 const checksEl = $('checks');
+const levelShouldersInput = $<HTMLInputElement>('level-shoulders');
+const blemishesInput = $<HTMLInputElement>('blemishes');
+const shouldersLabel = $('shoulders-label');
 const legendEl = $('legend');
 let renderQueued = 0;
 
 const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 1.6;
 
+/** Rebuilds the picture being rendered from the original plus the enabled touch-ups. */
+function applyTouchups(s: Session): void {
+  let current: Leveled = s.base;
+  if (s.touch.blemishes) {
+    s.cache.clean ??= smoothBlemishes(s.base.image, s.head.face);
+    current = { ...s.base, image: s.cache.clean };
+  }
+  if (s.touch.shoulders && s.shoulderTilt) {
+    const key = s.touch.blemishes ? 'clean' : 'base';
+    if (!s.cache.leveled[key]) {
+      const lv = levelShoulders(current.image, current.mask, s.head, s.shoulderTilt);
+      s.cache.leveled[key] = { ...lv, maskCanvas: lv.mask ? maskToCanvas(lv.mask) : null };
+    }
+    current = s.cache.leveled[key]!;
+  }
+  s.mask = current.mask;
+  s.src = { image: current.image, mask: current.maskCanvas };
+}
+
+function syncTouchups(): void {
+  if (!session) return;
+  const { touch, shoulderTilt } = session;
+  const tiltDeg = shoulderTilt ? Math.abs((shoulderTilt.angle * 180) / Math.PI) : 0;
+  const usable = !!shoulderTilt && tiltDeg >= 0.5;
+  levelShouldersInput.disabled = !usable;
+  levelShouldersInput.checked = usable && touch.shoulders;
+  const note = document.createElement('span');
+  note.className = 'muted';
+  note.textContent = !shoulderTilt ? ' (shoulders not found)' : usable ? ` (tilted ${tiltDeg.toFixed(1)}°)` : ' (already level)';
+  shouldersLabel.replaceChildren('Level shoulders', note);
+  blemishesInput.checked = touch.blemishes;
+}
+
 function syncControls(): void {
   if (!session) return;
+  syncTouchups();
   const { t, auto, adj } = session;
   zoomInput.value = String(t.scale / auto.scale);
   rotateInput.value = String(((auto.angle - t.angle) * 180) / Math.PI);
@@ -518,6 +573,18 @@ whiteBgInput.addEventListener('change', () => {
   scheduleRender();
 });
 showGuidesInput.addEventListener('change', scheduleRender);
+for (const [input, key] of [[levelShouldersInput, 'shoulders'], [blemishesInput, 'blemishes']] as const) {
+  input.addEventListener('change', () => {
+    if (!session) return;
+    session.touch[key] = input.checked;
+    // Let the switch animate before the (brief) image processing.
+    setTimeout(() => {
+      if (!session) return;
+      applyTouchups(session);
+      scheduleRender();
+    }, 30);
+  });
+}
 $('autofit').addEventListener('click', () => {
   if (!session) return;
   session.t = { ...session.auto };
