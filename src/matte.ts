@@ -229,6 +229,22 @@ export function refineMatte(image: HTMLCanvasElement, mask: PersonMask, head: He
   const bgInfo = localColor(rgb, bgSure, w, h, rc);
   const B = bgInfo.color;
 
+  // Where the detailed model says there's hair (if it ran), only those edges
+  // get color matting; elsewhere edges stay solid.
+  let hairNear: Float32Array | null = null;
+  if (mask.hair) {
+    const hm = mask.hair;
+    const hr = new Float32Array(n);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const fx = r.x + (x + 0.5) / k - hm.rect.x, fy = r.y + (y + 0.5) / k - hm.rect.y;
+        if (fx < 0 || fy < 0 || fx >= hm.rect.w || fy >= hm.rect.h) continue;
+        hr[y * w + x] = sampleBilinear(hm.data, hm.width, hm.height, (fx / hm.rect.w) * hm.width, (fy / hm.rect.h) * hm.height);
+      }
+    }
+    hairNear = boxMean(hr, w, h, Math.max(2, Math.round(0.04 * hh)));
+  }
+
   // Edge-band pixels near the soft model mask: those are the ones to refine.
   const priorNear = boxMean(prior, w, h, dHair);
   // Color matting needs enough pixels across the hair to be reliable.
@@ -239,7 +255,11 @@ export function refineMatte(image: HTMLCanvasElement, mask: PersonMask, head: He
     // The model's soft mask fades out more gradually than the real edge (and
     // a wide fade blends in whatever is beside the head, like its shadow on
     // the wall): tighten it, but not so far that soft parts like ears clip.
-    const shape = smoothstep(0.3, 0.7, prior[i]) * (1 - body[i]) + crisp[i] * body[i];
+    // Over a busy or dark background a soft fade just smears it in (a gray
+    // smudge on white), so the edge is made crisper there.
+    const busy = 1 - plainness(bgInfo.texture[i]);
+    const lo = 0.3 + 0.15 * busy, hi = 0.7 - 0.15 * busy;
+    const shape = smoothstep(lo, hi, prior[i]) * (1 - body[i]) + crisp[i] * body[i];
     if (body[i] >= 0.999 || fgSure[i] || bgSure[i] || B[i * 3] < 0) {
       alpha[i] = body[i] >= 0.999 ? crisp[i] : fgSure[i] ? 1 : bgSure[i] ? 0 : shape;
       continue;
@@ -265,7 +285,8 @@ export function refineMatte(image: HTMLCanvasElement, mask: PersonMask, head: He
     const colorA = smoothstep(0.2, 0.85, bestA);
     // Only trust color where the fit is good, and stay near the model's outline.
     const fit = bestErr < Infinity ? 1 - smoothstep(400, 2500, bestErr) : 0;
-    const conf = bestConf * fit * smoothstep(0.02, 0.2, priorNear[i]) * plainness(bgInfo.texture[i]) * detail;
+    const hairy = hairNear ? smoothstep(0.05, 0.25, hairNear[i]) : 1;
+    const conf = bestConf * fit * smoothstep(0.02, 0.2, priorNear[i]) * plainness(bgInfo.texture[i]) * detail * hairy;
     used[i] = conf * (1 - body[i]);
     let a = shape + (colorA - shape) * conf;
     a = Math.min(shape + 0.4, Math.max(shape - 0.2, a));
@@ -298,7 +319,7 @@ export function refineMatte(image: HTMLCanvasElement, mask: PersonMask, head: He
       out[i] = a * wgt + out[i] * (1 - wgt);
     }
   }
-  return { data: out, width: W, height: H };
+  return { data: out, width: W, height: H, hair: mask.hair };
 }
 
 /**

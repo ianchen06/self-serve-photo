@@ -20,10 +20,11 @@ Everything runs in the browser. The photo never leaves the device.
    State Department specs:
    - head (chin to top of hair) **1″–1⅜″**, targeting the middle of the range
    - eyes **1⅛″–1⅜″** from the bottom edge
-3. **White background**: optional background replacement. The segmentation
-   model runs twice, once on the whole picture and once on a close crop of
-   your head, and a guided filter then snaps the mask to the real
-   edges. Edge matting then:
+3. **White background**: optional background replacement. A light
+   segmentation model covers the whole picture. The head-and-shoulders area
+   then goes through MediaPipe's larger *multiclass* model, which traces edges
+   far better against dark or busy backgrounds and labels hair separately.
+   A guided filter then snaps the mask to the real edges. Edge matting then:
    - removes stray specks, fills small holes in the body, and smooths the
      clothing outline;
    - works out true partial transparency for hair edges by comparing each edge
@@ -78,7 +79,8 @@ npm run preview   # serve the build
 
 `npm run dev` and `npm run build` first run `scripts/setup-assets.mjs`, which
 copies the MediaPipe WebAssembly runtime out of `node_modules` and downloads
-the two models (`face_landmarker.task`, `selfie_segmenter.tflite`) into
+the three models (`face_landmarker.task`, `selfie_segmenter.tflite`,
+`selfie_multiclass_256x256.tflite`) into
 `public/mediapipe/` (git-ignored). The app serves these itself, so there are
 no third-party requests at runtime.
 

@@ -14,6 +14,9 @@ const ASSET_BASE = new URL(`${import.meta.env.BASE_URL}mediapipe/`, document.bas
 const WASM_PATH = `${ASSET_BASE}wasm`;
 const FACE_MODEL = `${ASSET_BASE}models/face_landmarker.task`;
 const SEGMENT_MODEL = `${ASSET_BASE}models/selfie_segmenter.tflite`;
+// Larger model with separate hair / skin / clothes classes. Much better edges,
+// especially against dark or busy backgrounds; used for the head-and-shoulders pass.
+const DETAIL_MODEL = `${ASSET_BASE}models/selfie_multiclass_256x256.tflite`;
 
 type Mode = 'IMAGE' | 'VIDEO';
 
@@ -21,6 +24,7 @@ let fileset: Promise<WasmFileset> | null = null;
 let landmarker: Promise<FaceLandmarker> | null = null;
 let landmarkerMode: Mode = 'VIDEO';
 let segmenter: Promise<ImageSegmenter> | null = null;
+let detailSegmenter: Promise<ImageSegmenter | null> | null = null;
 let lastVideoTs = 0;
 
 function getFileset(): Promise<WasmFileset> {
@@ -48,21 +52,32 @@ async function createLandmarker(): Promise<FaceLandmarker> {
   }
 }
 
-async function createSegmenter(): Promise<ImageSegmenter> {
+async function createSegmenter(model = SEGMENT_MODEL): Promise<ImageSegmenter> {
   const fs = await getFileset();
   // CPU keeps the masks as plain Float32Arrays, which is what we need for a still image.
   return ImageSegmenter.createFromOptions(fs, {
-    baseOptions: { modelAssetPath: SEGMENT_MODEL, delegate: 'CPU' },
+    baseOptions: { modelAssetPath: model, delegate: 'CPU' },
     runningMode: 'IMAGE',
     outputConfidenceMasks: true,
     outputCategoryMask: false,
   });
 }
 
+function getDetailSegmenter(): Promise<ImageSegmenter | null> {
+  detailSegmenter ??= createSegmenter(DETAIL_MODEL).catch((err) => {
+    console.warn('Detailed segmentation model unavailable; using the basic one', err);
+    return null;
+  });
+  return detailSegmenter;
+}
+
 export function preloadModels(): Promise<unknown> {
   landmarker ??= createLandmarker();
   segmenter ??= createSegmenter();
-  return Promise.all([landmarker, segmenter]);
+  const ready = Promise.all([landmarker, segmenter]);
+  // The detailed model is big: fetch it in the background once the essentials are in.
+  void ready.then(() => getDetailSegmenter());
+  return ready;
 }
 
 async function getLandmarker(mode: Mode): Promise<FaceLandmarker> {
@@ -95,6 +110,32 @@ export interface PersonMask {
   data: Float32Array;
   width: number;
   height: number;
+  /** Hair confidence over part of the image (from the detailed model), if known. */
+  hair?: { data: Float32Array; width: number; height: number; rect: Rect };
+}
+
+/** Person and hair confidence from the multiclass model (classes: background, hair, body skin, face skin, clothes, other). */
+async function segmentDetailed(
+  image: HTMLCanvasElement,
+  probe: { x: number; y: number },
+): Promise<{ person: PersonMask; hair: Float32Array } | null> {
+  const seg = await getDetailSegmenter();
+  if (!seg) return null;
+  const result = seg.segment(image);
+  try {
+    const masks = result.confidenceMasks ?? [];
+    if (masks.length < 2) return null;
+    const bg = masks[0].getAsFloat32Array();
+    const { width, height } = masks[0];
+    const person = new Float32Array(bg.length);
+    for (let i = 0; i < bg.length; i++) person[i] = 1 - bg[i];
+    const px = Math.min(width - 1, Math.max(0, Math.round((probe.x / image.width) * width)));
+    const py = Math.min(height - 1, Math.max(0, Math.round((probe.y / image.height) * height)));
+    if (person[py * width + px] < 0.5) return null;
+    return { person: { data: person, width, height }, hair: masks[1].getAsFloat32Array().slice() };
+  } finally {
+    result.close();
+  }
 }
 
 /**
@@ -156,11 +197,14 @@ export async function segmentPortrait(
   const x1 = Math.min(W, Math.ceil(focus.x + focus.w));
   const y1 = Math.min(H, Math.ceil(focus.y + focus.h));
   const cw = x1 - x0, ch = y1 - y0;
-  // Close-up (the head-and-shoulders area is most of the picture): a second
-  // model pass would add nothing, but the edges still need snapping to the photo.
-  if (cw < 64 || ch < 64 || cw * ch > W * H * 0.8) {
-    if (!full) return null;
-    const refined = refineMask(image, full);
+  // Close-up: the head-and-shoulders area is most of the picture, so the
+  // detailed pass runs on the whole picture instead of a crop.
+  const closeUp = cw < 64 || ch < 64 || cw * ch > W * H * 0.8;
+  if (closeUp) {
+    const detailed = await segmentDetailed(image, probe);
+    const base = detailed?.person ?? full;
+    if (!base) return null;
+    const refined = refineMask(image, base);
     const data = new Float32Array(W * H);
     const kx = refined.width / W, ky = refined.height / H;
     for (let y = 0; y < H; y++) {
@@ -168,14 +212,19 @@ export async function segmentPortrait(
         data[y * W + x] = sampleBilinear(refined.data, refined.width, refined.height, (x + 0.5) * kx, (y + 0.5) * ky);
       }
     }
-    return { data, width: W, height: H };
+    const hair = detailed
+      ? { data: detailed.hair, width: detailed.person.width, height: detailed.person.height, rect: { x: 0, y: 0, w: W, h: H } }
+      : undefined;
+    return { data, width: W, height: H, hair };
   }
 
   const crop = document.createElement('canvas');
   crop.width = cw;
   crop.height = ch;
   crop.getContext('2d')?.drawImage(image, x0, y0, cw, ch, 0, 0, cw, ch);
-  const coarse = await segmentPerson(crop, { x: probe.x - x0, y: probe.y - y0 });
+  const cropProbe = { x: probe.x - x0, y: probe.y - y0 };
+  const detailed = await segmentDetailed(crop, cropProbe);
+  const coarse = detailed?.person ?? (await segmentPerson(crop, cropProbe));
   if (!coarse) return full;
   const detail = refineMask(crop, coarse);
 
@@ -204,7 +253,10 @@ export async function segmentPortrait(
       out[i] = full ? out[i] * (1 - wgt) + d * wgt : d * wgt;
     }
   }
-  return { data: out, width: W, height: H };
+  const hair = detailed
+    ? { data: detailed.hair, width: detailed.person.width, height: detailed.person.height, rect: { x: x0, y: y0, w: cw, h: ch } }
+    : undefined;
+  return { data: out, width: W, height: H, hair };
 }
 
 /** Snaps a coarse mask to the photo's edges, working at up to ~900 px. */
